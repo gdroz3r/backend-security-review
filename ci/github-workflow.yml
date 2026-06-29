@@ -1,0 +1,110 @@
+# Copy this file to:  .github/workflows/backend-security.yml
+# Requires repo secret: ANTHROPIC_API_KEY
+# Requires the skill committed at: .claude/skills/backend-security-review/ (SKILL.md + backend-checklist.csv + ci/)
+name: Backend Security Review
+
+on:
+  pull_request:
+    branches: [ main, master ]    # scan PRs to your default branch (edit to match your repo)
+  push:
+    branches: [ main, master ]    # and pushes to it
+  workflow_dispatch: {}           # manual "Run workflow" button in the Actions tab
+
+permissions:
+  contents: read
+  pull-requests: write
+
+concurrency:
+  group: backend-sec-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  backend-security-review:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout (full history for diff)
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Install Claude Code CLI
+        run: npm install -g @anthropic-ai/claude-code
+
+      - name: Determine diff base
+        id: base
+        run: |
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            echo "base=${{ github.event.pull_request.base.sha }}" >> "$GITHUB_OUTPUT"
+          else
+            echo "base=${{ github.event.before }}" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Run static security scan
+        id: scan
+        continue-on-error: true
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          DIFF_BASE: ${{ steps.base.outputs.base }}
+          GATE_SEVERITY: high          # block on Critical or High; set "medium" to also block on Medium
+          MAX_RUNS: "4"
+          MAX_TURNS: "100"
+          MODEL: sonnet                # or "opus" for deeper review
+          FAIL_ON_INCOMPLETE: "true"
+        run: bash .claude/skills/backend-security-review/ci/backend-sec-scan.sh
+
+      - name: Upload report artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: backend-sec-report
+          path: |
+            backend-sec-report.md
+            backend-sec-report.json
+            backend-sec-state.json
+          if-no-files-found: ignore
+
+      - name: Comment findings on PR
+        if: always() && github.event_name == 'pull_request'
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const fs = require('fs');
+            const marker = '## 🔒 Backend Security Review';
+            let body = `${marker}\n\n✅ No blocking findings.`;
+            try {
+              const md = fs.readFileSync('backend-sec-report.md', 'utf8');
+              const findings = md.split('## Coverage ledger')[0].trim();
+              if (findings) body = `${marker}\n\n${findings}\n\n_Full coverage ledger is in the run artifacts._`;
+            } catch (e) {}
+            const { owner, repo } = context.repo;
+            const issue_number = context.issue.number;
+            const { data: comments } = await github.rest.issues.listComments({ owner, repo, issue_number });
+            const existing = comments.find(c => c.body && c.body.startsWith(marker));
+            if (existing) {
+              await github.rest.issues.updateComment({ owner, repo, comment_id: existing.id, body });
+            } else {
+              await github.rest.issues.createComment({ owner, repo, issue_number, body });
+            }
+
+      - name: Enforce gate
+        if: always()
+        env:
+          # "false" = SHADOW MODE: report only, never blocks. ← start here
+          # "true"  = ENFORCE:     a blocking finding fails the check and blocks the merge.
+          ENFORCE_GATE: "false"
+        run: |
+          if [ "${{ steps.scan.outcome }}" != "success" ]; then
+            if [ "$ENFORCE_GATE" = "true" ]; then
+              echo "::error::Backend security gate failed (blocking). See the scan log and the PR comment."
+              exit 1
+            else
+              echo "::warning::Backend security found blocking issue(s) — SHADOW MODE, not blocking. See the PR comment/artifacts."
+              exit 0
+            fi
+          fi
+          echo "Backend security gate passed."

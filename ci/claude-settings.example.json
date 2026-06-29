@@ -1,0 +1,21 @@
+{
+  "//": "Drop this into your repo's .claude/settings.json (merge with existing) so interactive local runs of the skill don't prompt for each read-only tool. CI and the wrapper script already run prompt-free.",
+  "permissions": {
+    "allow": [
+      "Read",
+      "Grep",
+      "Glob",
+      "Write",
+      "Bash(git:*)",
+      "Bash(jq:*)",
+      "Bash(grep:*)",
+      "Bash(rg:*)",
+      "Bash(cat:*)",
+      "Bash(head:*)",
+      "Bash(tail:*)",
+      "Bash(ls:*)",
+      "Bash(find:*)",
+      "Bash(plutil:*)"
+    ]
+  }
+}

@@ -1,0 +1,5 @@
+.DS_Store
+# generated at scan time — never commit
+backend-sec-report.md
+backend-sec-report.json
+backend-sec-state.json
